@@ -19,13 +19,9 @@ Data were collected in August-September 2022 at Moore Street bridge, Bristol, VA
 
 ## Data Processing
 
-1. **3D Reconstruction:** Trajectories were reconstructed from synchronized multi-camera recordings using Direct Linear Transformation (DLT), yielding continuous x-y-z positional data for each individual.
-
-2. **Occlusion Handling:** Brief occlusions (when bats left the calibrated volume or were visually obstructed) were identified by visual inspection and filled by linear interpolation over bat-specific frame ranges.
-
-3. **Smoothing:** Position time series were smoothed using a 3-frame moving-average filter to reduce high-frequency digitization noise.
-
-4. **2D Projection:** Positions were projected to 2D (x, y) for the analyses presented here.
+1. **3D Reconstruction:** Trajectories were reconstructed from synchronized multi-camera recordings using Direct Linear Transformation (DLT, DLTdv8), yielding continuous x-y-z positional data for each individual. 3D reconstruction was required for unambiguous identity assignment across the four synchronised camera views.
+2. **Occlusion Handling:** Brief occlusions of 1–8 frames (when bats left the calibrated volume or were visually obstructed) were identified by visual inspection and filled by linear interpolation between the flanking observed positions.
+3. **2D Projection:** For all analyses, the z coordinate was discarded and positions were projected to the horizontal (x, y) plane. Bats emerge along a creek corridor beneath a bridge, so their lateral and along-stream displacements constitute the primary plane of social interaction geometry; the vertical component during the recording window reflects a shared directed ascent common to all individuals rather than differential social maneuvering between neighbours.
 
 ## Analysis Code
 
