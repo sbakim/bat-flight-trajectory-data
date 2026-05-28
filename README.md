@@ -70,12 +70,6 @@ Feature attribution is computed on the full dataset using the trained LightGBM M
 
 All kinematic and social metrics are computed in the horizontal (x, y) plane. Bats emerge along a creek corridor beneath a bridge; the lateral and along-stream axes constitute the primary plane of social interaction geometry. The vertical component during the 10-second window reflects a shared directed ascent common to all individuals rather than differential social maneuvering.
 
-## Citation
-
-If you use this dataset or code, please cite:
-
-> Bakim S, Aung E, Grey M, Abaid N. Density-Dependent Behavioral State Dynamics in Collective Flight of Gray Bats. *Behavioral Ecology and Sociobiology* (under review).
-
 ## Contact
 
 Sumeyye Bakim — sumeyye.bakim@karatay.edu.tr
