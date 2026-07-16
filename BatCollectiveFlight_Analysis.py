@@ -710,7 +710,7 @@ if SHAP_OK:
     print("  -> Fig8_SHAP_overview.png")
 
     # -------------------------------------------------------------------------
-    # MODEL A SHAP (Fig 8_ModelA companion; addresses Reviewer 2 request)
+    # MODEL A SHAP 
     # Model A uses ONLY social/spatial features - no state history - so the
     # attribution reveals which social variables drive switching predictions
     # independently of any "current state" or "previous state" information.
