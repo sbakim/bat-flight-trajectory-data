@@ -2,7 +2,7 @@
 # Density-Dependent Behavioral State Dynamics in Collective Flight of Gray Bats
 # =============================================================================
 # Authors  : Sumeyye Bakim, Eighdi Aung, Megan Grey, Nicole Abaid
-# Journal  : Behavioral Ecology and Sociobiology
+# Journal  : Ecology and Evolution
 # Contact  : sumeyye.bakim@karatay.edu.tr
 # Repository: https://github.com/sbakim/bat-flight-trajectory-data
 #
@@ -23,12 +23,10 @@
 #   python BatCollectiveFlight_Analysis.py
 #
 # =============================================================================
-
 # =============================================================================
 # Install dependencies
 # =============================================================================
 import subprocess, sys
-
 _pkgs = [
     "hmmlearn", "imbalanced-learn", "xgboost",
     "catboost", "lightgbm", "shap", "statsmodels",
@@ -40,13 +38,11 @@ for _p in _pkgs:
         print(f"Installing {_p} ...")
         subprocess.check_call([sys.executable, "-m", "pip", "install", _p, "-q"])
 print("All packages ready.\n")
-
 # =============================================================================
 # Imports and global configuration
 # =============================================================================
 import warnings
 warnings.filterwarnings("ignore")
-
 import numpy as np
 import pandas as pd
 import matplotlib
@@ -55,7 +51,6 @@ import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 import seaborn as sns
 import os, glob
-
 from sklearn.preprocessing import RobustScaler, StandardScaler
 from sklearn.decomposition import PCA
 from sklearn.mixture import GaussianMixture
@@ -70,28 +65,23 @@ from scipy.stats import ks_2samp
 from statsmodels.stats.multitest import multipletests
 from statsmodels.nonparametric.smoothers_lowess import lowess
 from itertools import combinations
-
 import hmmlearn.hmm as hmm_lib
 from xgboost import XGBClassifier
 from catboost import CatBoostClassifier
 from lightgbm import LGBMClassifier
-
 try:
     import shap as shap_lib
     SHAP_OK = True
 except ImportError:
     SHAP_OK = False
     print("shap not available - SHAP figures will be skipped.")
-
 # ---- output directory -------------------------------------------------------
 OUT = "./figures"
 os.makedirs(OUT, exist_ok=True)
-
 # ---- consistent colour palette across all figures ---------------------------
 STATE_PALETTE = {"Cruise": "#1f77b4", "Proximity": "#ff7f0e", "Accelerate": "#d62728"}
 STATE_ORDER   = ["Cruise", "Proximity", "Accelerate"]
 STATE_NAMES   = {0: "Cruise", 1: "Proximity", 2: "Accelerate"}
-
 # ---- global parameters ------------------------------------------------------
 DT            = 1 / 60.0        # seconds per frame (60 fps)
 RADII         = [0.5, 1.0, 2.0] # neighbour-count radii (m)
@@ -102,27 +92,21 @@ N_SPLITS      = 5               # GroupKFold folds
 N_SIMS        = 1000            # Monte Carlo Bernoulli draws per frame
 SEED          = 42
 EPS           = 1e-6            # numerical guard in density formula
-
 rng = np.random.default_rng(SEED)
 print(f"Outputs will be written to: {os.path.abspath(OUT)}\n")
-
 # =============================================================================
 # Load trajectory data (tidy long format -> wide frame x bat matrix)
 # =============================================================================
 print("Loading data ...")
-
 df_long = pd.read_csv("bat_tracking_data.csv")
 df_long = df_long[["frame", "bat_id", "x", "y"]].apply(pd.to_numeric, errors="coerce")
-
 # Pivot the tidy table into a wide matrix: one row per frame, columns x/y per bat
 frames = np.sort(df_long["frame"].unique())
 bats   = np.sort(df_long["bat_id"].unique())
 frame_index = {f: i for i, f in enumerate(frames)}
 bat_index   = {b: i for i, b in enumerate(bats)}
-
 NUM_FRAMES = len(frames)
 NUM_BATS   = len(bats)
-
 # DATA[t, 2*b]   = x of bat b at frame t
 # DATA[t, 2*b+1] = y of bat b at frame t   (NaN where the bat is not present)
 DATA = np.full((NUM_FRAMES, 2 * NUM_BATS), np.nan, dtype=float)
@@ -131,42 +115,20 @@ for _, row in df_long.iterrows():
     b = bat_index[row["bat_id"]]
     DATA[t, 2 * b]     = row["x"]
     DATA[t, 2 * b + 1] = row["y"]
-
 print(f"  {NUM_FRAMES} frames  x  {NUM_BATS} bats  (2-D xy per bat)")
 print(f"  Frame rate                 : 60 fps  -> dt = {DT:.4f} s")
 print(f"  DLTdv8 positional accuracy : ~1-5 mm after camera calibration")
 print(f"    (approximately 5% of mean inter-frame step length at 5.5 m/s;")
 print(f"     comparable to Ballerini et al. 2008; Katz et al. 2011)")
-
 # =============================================================================
 # Feature extraction
 # =============================================================================
 print("\nExtracting features ...")
-
 def extract_features(data, dt, radii):
     """
     Compute kinematic and social interaction features for every
     bat x frame observation where at least two bats are simultaneously
     visible in the calibrated field of view.
-
-    Kinematic features (2-D horizontal plane):
-        speed           instantaneous speed (m/s)
-        acceleration    acceleration magnitude (m/s^2)
-        turn_rate       signed heading change per frame (rad/s)
-        turn_rate_abs   absolute turning rate |omega| (rad/s)
-
-    Social features (2-D Euclidean distances, horizontal plane):
-        nearest_neighbor_dist   d_min (m)
-        mean_neighbor_dist      d_bar (m)
-        density_sum             rho = sum 1/(d_ij + eps), inverse-distance
-                                density (m^-1); weights close neighbours more
-        mean_heading_diff       Delta_theta, mean absolute heading deviation (rad)
-        mean_vel_diff           Delta_s, mean speed difference (m/s)
-        neighbors_0.5m/1.0m/2.0m   neighbour counts within each radius
-        visible_bats            number of simultaneously tracked bats in the
-                                camera field of view (a proxy for the local
-                                social environment, bounded by the recording
-                                volume, not the bat's perceptual range)
     """
     rows = []
     for t in range(1, NUM_FRAMES - 1):
@@ -184,7 +146,6 @@ def extract_features(data, dt, radii):
             vel   = (pos[focal] - pos0[focal]) / dt
             speed = np.linalg.norm(vel)
             head  = np.arctan2(vel[1], vel[0]) if speed > 1e-9 else np.nan
-            # acceleration and turning rate require frame t-2
             if t >= 2 and not np.isnan(data[t - 2, 2 * focal]):
                 pm2  = np.array([data[t - 2, 2 * focal], data[t - 2, 2 * focal + 1]])
                 vel0 = (pos0[focal] - pm2) / dt
@@ -199,7 +160,6 @@ def extract_features(data, dt, radii):
                     tr = tr_abs = np.nan
             else:
                 acc = tr = tr_abs = np.nan
-            # social features
             nbrs = [b for b in vis if b != focal]
             if not nbrs:
                 continue
@@ -238,12 +198,9 @@ def extract_features(data, dt, radii):
                 "visible_bats":          len(vis),
             })
     return pd.DataFrame(rows)
-
 feats = extract_features(DATA, DT, RADII)
 print(f"  Total bat-frame observations : {len(feats)}")
 print(f"  Unique bats                  : {feats['bat_id'].nunique()}")
-
-# Dataset summary statistics
 SUM_COLS = ["speed", "acceleration", "turn_rate_abs",
             "nearest_neighbor_dist", "mean_neighbor_dist",
             "density_sum", "visible_bats"]
@@ -252,32 +209,19 @@ tbl_summary.columns = ["Mean", "SD"]
 tbl_summary.to_csv(f"{OUT}/Table_summary.csv")
 print("\n  Summary statistics:")
 print(tbl_summary.to_string())
-
 # =============================================================================
 # HMM behavioral state identification
 # =============================================================================
 print("\nFitting HMM ...")
-
-# Six HMM input features (full list; no abbreviations)
 HMM_COLS = [
-    "speed",                  # instantaneous speed (m/s)
-    "acceleration",           # acceleration magnitude (m/s^2)
-    "turn_rate_abs",          # |omega|, absolute turning rate (rad/s)
-    "nearest_neighbor_dist",  # nearest-neighbour distance (m)
-    "density_sum",            # inverse-distance density rho (m^-1)
-    "visible_bats",           # visible-bat count in camera FOV
+    "speed", "acceleration", "turn_rate_abs",
+    "nearest_neighbor_dist", "density_sum", "visible_bats",
 ]
-
 hmm_df  = (feats.dropna(subset=HMM_COLS)
                 .sort_values(["bat_id", "frame"])
                 .reset_index(drop=True))
 X_hmm   = RobustScaler().fit_transform(hmm_df[HMM_COLS])
 lengths = hmm_df.groupby("bat_id").size().tolist()
-
-# BIC-minimised model selection: K = 2-5, 8 random initialisations each.
-# Fitted directly on RobustScaler-normalised features without PCA, so state
-# profiles remain interpretable in original biological units. Full covariance
-# matrices capture inter-feature correlations.
 best_model, best_bic, best_k = None, np.inf, None
 for k in HMM_K_RANGE:
     for _ in range(HMM_N_INIT):
@@ -297,20 +241,14 @@ for k in HMM_K_RANGE:
         except Exception:
             pass
 print(f"  Optimal K = {best_k} states  (BIC = {best_bic:.1f})")
-
-# Viterbi state decoding
 raw_states          = best_model.predict(X_hmm, lengths)
 hmm_df["state_raw"] = raw_states
-
-# Remove rare states: frames are dropped (not reassigned to other states)
 freq   = pd.Series(raw_states).value_counts(normalize=True)
 keep   = freq[freq >= HMM_RARE_THR].index.tolist()
 n_drop = (~hmm_df["state_raw"].isin(keep)).sum()
 if n_drop:
     print(f"  Removing {n_drop} frames in rare states (< {HMM_RARE_THR*100:.0f}%)")
 hmm_df = hmm_df[hmm_df["state_raw"].isin(keep)].copy()
-
-# Relabel 0/1/2 by increasing mean acceleration
 acc_mean = hmm_df.groupby("state_raw")["acceleration"].mean().sort_values()
 remap    = {old: new for new, old in enumerate(acc_mean.index)}
 hmm_df["HMM_state"]   = hmm_df["state_raw"].map(remap)
@@ -320,8 +258,6 @@ print("  State proportions:")
 for s in STATE_ORDER:
     p = (hmm_df["state_label"] == s).mean() * 100
     print(f"    {s:12s} : {p:.1f}%")
-
-# Table 1 - HMM state profiles
 PROFILE_COLS = ["speed", "acceleration", "turn_rate_abs",
                 "nearest_neighbor_dist", "mean_heading_diff",
                 "mean_vel_diff", "density_sum"]
@@ -331,13 +267,10 @@ profile = (hmm_df.groupby("state_label")[PROFILE_COLS]
 profile.columns = [f"{c[0]}_{c[1]}" for c in profile.columns]
 profile.to_csv(f"{OUT}/Table1_HMM_states.csv")
 print("  Table 1 (HMM state profiles) saved.")
-
 # =============================================================================
 # Figure 3: Trajectory state segmentation
 # =============================================================================
 print("\nFigure 3 - trajectory state segmentation ...")
-
-# Select groups of co-occurring bats (>= 3 simultaneous individuals)
 bat_rng = hmm_df.groupby("bat_id")["frame"].agg(["min", "max"])
 groups, visited = [], set()
 for bat in bat_rng.index:
@@ -348,26 +281,19 @@ for bat in bat_rng.index:
                  (bat_rng["max"] >= bmin)].index.tolist()
     groups.append(co)
     visited.update(co)
-groups = [g for g in groups if len(g) >= 3][:6]  # 6 groups -> 2x3 grid
-
-ncols = 3
-nrows = 2
+groups = [g for g in groups if len(g) >= 3][:6]
+ncols, nrows = 3, 2
 fig3, axes3 = plt.subplots(nrows, ncols,
                            figsize=(5.0 * ncols, 4.5 * nrows),
                            constrained_layout=True)
 axes3 = np.array(axes3).flatten()
-
-LABEL_FS = 12
-TICK_FS  = 11
-TITLE_FS = 12
-
+LABEL_FS, TICK_FS, TITLE_FS = 12, 11, 12
 for idx, (grp, ax) in enumerate(zip(groups, axes3)):
     sub = hmm_df[hmm_df["bat_id"].isin(grp)]
     for s in STATE_ORDER:
         seg = sub[sub["state_label"] == s]
         ax.scatter(seg["x"], seg["y"],
                    color=STATE_PALETTE[s], s=10, alpha=0.75, zorder=2)
-    # white-outlined circles mark state transitions
     for bat in grp:
         bsub = sub[sub["bat_id"] == bat].sort_values("frame")
         t_idx = bsub.index[
@@ -380,7 +306,6 @@ for idx, (grp, ax) in enumerate(zip(groups, axes3)):
     ax.set_ylabel("y (m)", fontsize=LABEL_FS)
     ax.tick_params(labelsize=TICK_FS)
     ax.set_title(f"Group {idx+1}  (n = {len(grp)} bats)", fontsize=TITLE_FS)
-    # scale bar 0.5 m
     ax.figure.canvas.draw()
     xl, yl = ax.get_xlim(), ax.get_ylim()
     sbx = xl[0] + 0.05 * (xl[1] - xl[0])
@@ -388,10 +313,8 @@ for idx, (grp, ax) in enumerate(zip(groups, axes3)):
     ax.plot([sbx, sbx + 0.5], [sby, sby], "k-", lw=2.5)
     ax.text(sbx + 0.25, sby + 0.03 * (yl[1] - yl[0]),
             "0.5 m", ha="center", fontsize=TICK_FS)
-
 for ax in axes3[len(groups):]:
     ax.set_visible(False)
-
 legend_h = ([mpatches.Patch(color=STATE_PALETTE[s], label=s)
              for s in STATE_ORDER] +
             [plt.Line2D([0], [0], marker="o", color="w",
@@ -402,23 +325,19 @@ fig3.legend(handles=legend_h, loc="lower center",
 fig3.savefig(f"{OUT}/Fig3_trajectories.png", dpi=300, bbox_inches="tight")
 plt.close(fig3)
 print("  -> Fig3_trajectories.png")
-
 # =============================================================================
-# Figure 4: KDE distributions of kinematic variables per state
+# Figure 4: KDE distributions
 # =============================================================================
 print("Figure 4 - kinematic KDE distributions ...")
-
-hmm_df["step_length"] = hmm_df["speed"] * DT   # m per frame
+hmm_df["step_length"] = hmm_df["speed"] * DT
 KDE_ITEMS = [
     ("speed",         "Speed (m s$^{-1}$)",                                None),
     ("turn_rate_abs", "Absolute turning rate |$\\omega$| (rad s$^{-1}$)",  (0, 40)),
     ("acceleration",  "Acceleration (m s$^{-2}$)",                         (0, 300)),
     ("step_length",   "Step length (m)",                                   None),
 ]
-
 fig4, axes4 = plt.subplots(2, 2, figsize=(12, 9), constrained_layout=True)
-axes4_flat = axes4.flatten()
-for ax, (col, xlabel, xlim), lbl in zip(axes4_flat, KDE_ITEMS,
+for ax, (col, xlabel, xlim), lbl in zip(axes4.flatten(), KDE_ITEMS,
                                         ["(A)", "(B)", "(C)", "(D)"]):
     for s in STATE_ORDER:
         vals = hmm_df.loc[hmm_df["state_label"] == s, col].dropna()
@@ -437,41 +356,31 @@ fig4.savefig(f"{OUT}/Fig4_kinematic_distributions.png",
              dpi=300, bbox_inches="tight")
 plt.close(fig4)
 print("  -> Fig4_kinematic_distributions.png")
-
 # =============================================================================
 # State transitions in social context
 # =============================================================================
 print("Computing state transitions ...")
-
-# Restrict to frames where at least one neighbour is within 2.0 m, so that
-# transitions are evaluated under conditions where neighbours are close
-# enough to potentially influence behaviour (evaluated per frame).
 ctx = hmm_df[hmm_df["neighbors_2.0m"] > 0].copy()
 ctx = ctx.sort_values(["bat_id", "frame"])
 ctx["prev_state"] = ctx.groupby("bat_id")["HMM_state"].shift(1)
 ctx["transition"] = ((ctx["HMM_state"] != ctx["prev_state"]) &
                      ctx["prev_state"].notna()).astype(int)
-
 n_trans = int(ctx["transition"].sum())
 n_elig  = len(ctx)
 print(f"  Socially eligible frames : {n_elig}")
 print(f"  State transitions        : {n_trans}")
 print(f"  Overall rate             : {n_trans / n_elig * 100:.2f}% per frame")
-
 per_bat = (ctx.groupby("bat_id")
               .agg(n_frames=("transition", "count"),
                    n_trans =("transition", "sum"))
               .reset_index())
 per_bat["rate_pct"] = per_bat["n_trans"] / per_bat["n_frames"] * 100
-
 # =============================================================================
 # Figure 5: Individual variation in transition rates
 # =============================================================================
 print("Figure 5 - individual transition rates ...")
-
 r_corr = per_bat[["n_frames", "n_trans"]].corr().iloc[0, 1]
 m5, b5 = np.polyfit(per_bat["n_frames"], per_bat["n_trans"], 1)
-
 fig5, (ax5A, ax5B) = plt.subplots(1, 2, figsize=(13, 5),
                                   constrained_layout=True)
 ax5A.bar(per_bat["bat_id"].astype(str), per_bat["rate_pct"],
@@ -482,7 +391,6 @@ ax5A.tick_params(axis="x", rotation=90, labelsize=9)
 ax5A.tick_params(axis="y", labelsize=12)
 ax5A.text(0.02, 0.97, "(A)",
           transform=ax5A.transAxes, va="top", fontsize=13, fontweight="normal")
-
 ax5B.scatter(per_bat["n_frames"], per_bat["n_trans"],
              color="steelblue", s=60, alpha=0.85, zorder=3)
 xs5 = np.linspace(per_bat["n_frames"].min(), per_bat["n_frames"].max(), 200)
@@ -497,12 +405,10 @@ ax5B.legend(fontsize=11, frameon=False)
 fig5.savefig(f"{OUT}/Fig5_transition_rates.png", dpi=300, bbox_inches="tight")
 plt.close(fig5)
 print("  -> Fig5_transition_rates.png")
-
 # =============================================================================
 # GMM social context clustering + Figure 6
 # =============================================================================
 print("GMM social context clustering ...")
-
 CONTEXT_FEATURES = [
     "nearest_neighbor_dist", "mean_neighbor_dist",
     "mean_heading_diff",     "mean_vel_diff",
@@ -510,17 +416,13 @@ CONTEXT_FEATURES = [
     "neighbors_0.5m", "neighbors_1.0m", "neighbors_2.0m",
     "visible_bats",
 ]
-
 ctx = ctx.rename(columns={"HMM_state": "current_state"})
 ctx_ml = (ctx[["bat_id", "frame", "current_state", "transition"]
               + CONTEXT_FEATURES]
           .dropna().copy())
 print(f"  Context dataset : {len(ctx_ml)} rows x {len(CONTEXT_FEATURES)} features")
 print(f"  Transitions     : {int(ctx_ml['transition'].sum())}")
-
 X_ctx = StandardScaler().fit_transform(ctx_ml[CONTEXT_FEATURES])
-
-# Select GMM k (2-6) by BIC
 bic_gmm = {k: GaussianMixture(k, covariance_type="full",
                               random_state=SEED).fit(X_ctx).bic(X_ctx)
            for k in range(2, 7)}
@@ -528,18 +430,12 @@ best_k_gmm = min(bic_gmm, key=bic_gmm.get)
 print(f"  Optimal GMM k = {best_k_gmm}  (BIC = {bic_gmm[best_k_gmm]:.1f})")
 gmm = GaussianMixture(best_k_gmm, covariance_type="full", random_state=SEED)
 ctx_ml["cluster"] = gmm.fit_predict(X_ctx)
-
-# PCA projection for visualisation only - not used in any inference
 pca2 = PCA(n_components=2, random_state=SEED)
 proj = pca2.fit_transform(X_ctx)
 ctx_ml["pc1"], ctx_ml["pc2"] = proj[:, 0], proj[:, 1]
-
-# Order clusters by increasing mean density
 clust_dens   = ctx_ml.groupby("cluster")["density_sum"].mean().sort_values()
 ord_clusters = clust_dens.index.tolist()
 clust_trans  = ctx_ml.groupby("cluster")["transition"].mean()
-
-# Bootstrap pairwise tests with FDR correction (Benjamini-Hochberg)
 pairs = list(combinations(ord_clusters, 2))
 raw_p = []
 for c1, c2 in pairs:
@@ -552,8 +448,6 @@ for c1, c2 in pairs:
 _, p_adj, _, _ = multipletests(raw_p, method="fdr_bh")
 print(f"  All pairwise differences non-significant (FDR): "
       f"{all(p > 0.05 for p in p_adj)}")
-
-# Cluster statistics table
 rows_cs = []
 for i, c in enumerate(ord_clusters):
     vals = ctx_ml[ctx_ml["cluster"] == c]["transition"].values
@@ -569,13 +463,8 @@ for i, c in enumerate(ord_clusters):
         "p_adj":        round(p_adj[i] if i < len(p_adj) else np.nan, 4),
     })
 pd.DataFrame(rows_cs).to_csv(f"{OUT}/Table_cluster_stats.csv", index=False)
-
-# Figure 6 - PCA projection (single panel). The bar chart of cluster-level
-# transition rates is omitted because no pairwise difference reached
-# significance after FDR correction.
 palette_gmm = sns.color_palette("viridis", best_k_gmm)
 clust_color = {c: palette_gmm[i] for i, c in enumerate(ord_clusters)}
-
 fig6, ax6 = plt.subplots(figsize=(8, 7), constrained_layout=True)
 for c in ord_clusters:
     s = ctx_ml[ctx_ml["cluster"] == c]
@@ -594,27 +483,17 @@ fig6.savefig(f"{OUT}/Fig6_context_clustering.png",
              dpi=300, bbox_inches="tight")
 plt.close(fig6)
 print("  -> Fig6_context_clustering.png")
-
 # =============================================================================
 # Predictive modeling (Model A and Model B)
 # =============================================================================
 print("\nPredictive modeling ...")
-
-# prior-switch indicator: 1 if a transition occurred in the immediately
-# preceding frame, capturing momentum in switching behaviour
 ctx_ml = ctx_ml.sort_values(["bat_id", "frame"])
 ctx_ml["prev_transition"] = (ctx_ml.groupby("bat_id")["transition"]
                                    .shift(1).fillna(0))
 ctx_ml["prev_state"]      = (ctx_ml.groupby("bat_id")["current_state"]
                                    .shift(1).fillna(0))
-
-# Model A: nine social/spatial variables only (no state history). Serves as a
-# sensitivity analysis for the independent predictive value of social context.
 MODEL_A = CONTEXT_FEATURES
-# Model B: Model A + state history. Quantifies the additional predictive
-# information contributed by recent behavioral history.
 MODEL_B = MODEL_A + ["current_state", "prev_transition", "prev_state"]
-
 CLASSIFIERS = {
     "Random Forest": RandomForestClassifier(
         n_estimators=100, random_state=SEED, class_weight="balanced"),
@@ -631,15 +510,8 @@ CLASSIFIERS = {
     "LightGBM":      LGBMClassifier(
         random_state=SEED, class_weight="balanced", verbosity=-1),
 }
-
-HORIZONS = [1, 3, 5]   # frames -> 17, 50, 83 ms at 60 fps
-
+HORIZONS = [1, 3, 5]
 def run_model(feature_cols, tag):
-    """
-    GroupKFold cross-validation (grouped by bat identity to prevent leakage
-    across individuals) with SMOTE applied inside each training fold only.
-    Returns a dict keyed by (classifier, horizon).
-    """
     gkf    = GroupKFold(n_splits=N_SPLITS)
     groups = ctx_ml["bat_id"].values
     X_base = ctx_ml[feature_cols].fillna(0).values
@@ -692,13 +564,10 @@ def run_model(feature_cols, tag):
         } for name in CLASSIFIERS]
         pd.DataFrame(rows).to_csv(f"{OUT}/Table_{tag}_h{h}.csv", index=False)
     return results
-
 print("  Model A (social features only) ...")
 res_A = run_model(MODEL_A, "ModelA")
 print("  Model B (social + state history) ...")
 res_B = run_model(MODEL_B, "ModelB")
-
-# Table 2 - consolidated classifier performance at the 1-frame horizon
 for fname, res in [("Table2A_social_only", res_A),
                    ("Table2B_social_state", res_B)]:
     rows = [{
@@ -714,17 +583,13 @@ for fname, res in [("Table2A_social_only", res_A),
     } for nm in CLASSIFIERS]
     pd.DataFrame(rows).to_csv(f"{OUT}/{fname}.csv", index=False)
 print("  -> performance tables saved")
-
 # =============================================================================
-# Figure 7: ROC curves (Model A vs Model B, h = 1)
+# Figure 7: ROC curves
 # =============================================================================
 print("Figure 7 - ROC curves ...")
-
 cmap7 = plt.cm.get_cmap("tab10", len(CLASSIFIERS))
 fig7, (ax7A, ax7B) = plt.subplots(1, 2, figsize=(13, 5.5),
                                   constrained_layout=True)
-
-# Panel A: Model B ROC curves + best Model A reference (dotted)
 for i, nm in enumerate(CLASSIFIERS):
     r = res_B[(nm, 1)]
     fpr, tpr, _ = roc_curve(r["y_true"], r["y_prob"])
@@ -743,8 +608,6 @@ ax7A.tick_params(labelsize=12)
 ax7A.text(0.02, 0.98, "(A)", transform=ax7A.transAxes,
           va="top", fontsize=13, fontweight="normal")
 ax7A.legend(fontsize=9, frameon=False, loc="lower right")
-
-# Panel B: Brier scores
 brier_vals = [res_B[(nm, 1)]["Brier"].mean() for nm in CLASSIFIERS]
 ax7B.barh(list(CLASSIFIERS.keys()), brier_vals,
           color=[cmap7(i) for i in range(len(CLASSIFIERS))])
@@ -756,12 +619,11 @@ ax7B.invert_yaxis()
 fig7.savefig(f"{OUT}/Fig7_ROC_calibration.png", dpi=300, bbox_inches="tight")
 plt.close(fig7)
 print("  -> Fig7_ROC_calibration.png")
-
 # =============================================================================
-# SHAP analysis (LightGBM Model B, h = 1, in-sample)
+# SHAP analysis - Model B (Fig 8) and Model A (Fig 8_ModelA)
 # =============================================================================
 if SHAP_OK:
-    print("SHAP analysis ...")
+    print("SHAP analysis - Model B ...")
     X_shap = ctx_ml[MODEL_B].fillna(0)
     y_shap = ctx_ml["transition"]
     try:
@@ -774,10 +636,8 @@ if SHAP_OK:
     explainer = shap_lib.TreeExplainer(lgbm_s)
     shap_vals = explainer.shap_values(X_shap)
     if isinstance(shap_vals, list):
-        shap_vals = shap_vals[1]   # positive class
+        shap_vals = shap_vals[1]
     mean_abs = np.abs(shap_vals).mean(axis=0)
-
-    # Human-readable feature labels for the figure
     FEAT_DISPLAY = {
         "prev_state":             "Previous HMM state",
         "current_state":          "Current HMM state",
@@ -792,20 +652,14 @@ if SHAP_OK:
         "neighbors_0.5m":         r"Neighbours $\leq$ 0.5 m",
         "prev_transition":        "Prior-switch indicator",
     }
-
-    # Figure 8 - global feature importance (bar) + beeswarm.
-    # shap.summary_plot manages its own figure state; we reset matplotlib
-    # before calling it and rebuild panel A manually.
     plt.rcdefaults()
     plt.close("all")
     matplotlib.rcParams.update({"figure.autolayout": False})
-
     feat_imp_raw = pd.Series(mean_abs, index=MODEL_B).sort_values(ascending=True)
     feat_imp = feat_imp_raw.copy()
     feat_imp.index = [FEAT_DISPLAY.get(f, f) for f in feat_imp_raw.index]
     colors8 = ["#e07b54" if f in MODEL_A else "#4e8cbe"
                for f in feat_imp_raw.index]
-
     fig8A, ax8A = plt.subplots(figsize=(6, 6))
     fig8A.set_layout_engine(None)
     ax8A.barh(feat_imp.index, feat_imp.values, color=colors8)
@@ -821,7 +675,6 @@ if SHAP_OK:
     fig8A.savefig(f"{OUT}/_tmp_A.png", dpi=300, bbox_inches="tight")
     plt.close(fig8A)
     plt.close("all")
-
     matplotlib.rcdefaults()
     display_names = [FEAT_DISPLAY.get(f, f) for f in MODEL_B]
     shap_lib.summary_plot(shap_vals, X_shap,
@@ -841,7 +694,6 @@ if SHAP_OK:
     fig8B.savefig(f"{OUT}/_tmp_B.png", dpi=300, bbox_inches="tight")
     plt.close(fig8B)
     plt.close("all")
-
     from PIL import Image as _PIL
     import os as _os
     imgA = _PIL.open(f"{OUT}/_tmp_A.png")
@@ -858,63 +710,87 @@ if SHAP_OK:
     print("  -> Fig8_SHAP_overview.png")
 
     # -------------------------------------------------------------------------
-    # ADDITIONAL FIGURE (not included in the manuscript)
-    # SHAP dependence plots for the three most informative social features.
-    # Retained here for reproducibility only.
+    # MODEL A SHAP (Fig 8_ModelA companion; addresses Reviewer 2 request)
+    # Model A uses ONLY social/spatial features - no state history - so the
+    # attribution reveals which social variables drive switching predictions
+    # independently of any "current state" or "previous state" information.
     # -------------------------------------------------------------------------
-    social_idx = [i for i, f in enumerate(MODEL_B) if f in MODEL_A]
-    top3_idx   = sorted(social_idx, key=lambda i: mean_abs[i], reverse=True)[:3]
-    top3_feats = [MODEL_B[i] for i in top3_idx]
-    FEAT_LABELS = {
-        "density_sum":            "Inverse-distance density $\\rho$ (m$^{-1}$)",
-        "nearest_neighbor_dist":  "Nearest-neighbour distance (m)",
-        "mean_heading_diff":      "Mean heading deviation $\\Delta\\theta$ (rad)",
-        "mean_vel_diff":          "Mean velocity difference $\\Delta s$ (m s$^{-1}$)",
-        "neighbors_0.5m":         "Neighbours $\\leq$ 0.5 m (count)",
-        "neighbors_1.0m":         "Neighbours $\\leq$ 1.0 m (count)",
-        "neighbors_2.0m":         "Neighbours $\\leq$ 2.0 m (count)",
-        "visible_bats":           "Visible bats (count)",
-        "current_state":          "Current HMM state (0=Cruise, 1=Proximity, 2=Accelerate)",
-        "prev_state":             "Previous HMM state (categorical)",
-        "prev_transition":        "Prior-switch indicator (0/1)",
-    }
-    fig_add = plt.figure(figsize=(15, 5), constrained_layout=True)
-    for pi, (fi, feat) in enumerate(zip(top3_idx, top3_feats)):
-        ax = fig_add.add_subplot(1, 3, pi + 1)
-        sc = ax.scatter(X_shap[feat], shap_vals[:, fi],
-                        c=shap_vals[:, fi], cmap="coolwarm",
-                        s=6, alpha=0.55)
-        ax.axhline(0, color="gray", lw=0.8, ls="--")
-        xlabel = FEAT_LABELS.get(feat, feat)
-        ax.set_xlabel(xlabel, fontsize=9)
-        ax.set_ylabel("SHAP value", fontsize=10)
-        ax.set_title(f"({'ABC'[pi]})  {xlabel}", fontsize=9)
-        if feat == "density_sum":
-            lw_fit = lowess(shap_vals[:, fi], X_shap[feat].values, frac=0.4)
-            ax.plot(lw_fit[:, 0], lw_fit[:, 1], "k-", lw=2,
-                    label="LOWESS (descriptive guide, not inferential)")
-            ax.axvline(3, color="0.4", ls=":", lw=1.2,
-                       label="$\\rho$ $\\approx$ 3 m$^{-1}$")
-            ax.legend(fontsize=7.5, frameon=False)
-        plt.colorbar(sc, ax=ax, label="Feature value")
-    fig_add.savefig(f"{OUT}/Additional_SHAP_dependence.png",
-                    dpi=300, bbox_inches="tight")
-    plt.close(fig_add)
-    print("  -> Additional_SHAP_dependence.png  (additional figure, not in manuscript)")
+    print("SHAP analysis - Model A (social features only) ...")
+    X_shap_A = ctx_ml[MODEL_A].fillna(0)
+    y_shap_A = ctx_ml["transition"]
+    try:
+        X_rA, y_rA = SMOTE(random_state=SEED).fit_resample(X_shap_A, y_shap_A)
+    except Exception:
+        X_rA, y_rA = X_shap_A, y_shap_A
+    lgbm_A = LGBMClassifier(random_state=SEED,
+                            class_weight="balanced", verbosity=-1)
+    lgbm_A.fit(X_rA, y_rA)
+    explainer_A = shap_lib.TreeExplainer(lgbm_A)
+    shap_vals_A = explainer_A.shap_values(X_shap_A)
+    if isinstance(shap_vals_A, list):
+        shap_vals_A = shap_vals_A[1]
+    mean_abs_A = np.abs(shap_vals_A).mean(axis=0)
+    imp_A = pd.Series(mean_abs_A, index=MODEL_A).sort_values(ascending=False)
+    print("  Model A top social predictors (mean |SHAP|):")
+    for f, v in imp_A.head(3).items():
+        print(f"    {f:30s}  {v:.4f}")
+    plt.rcdefaults()
+    plt.close("all")
+    matplotlib.rcParams.update({"figure.autolayout": False})
+    feat_imp_A_raw = pd.Series(mean_abs_A, index=MODEL_A).sort_values(ascending=True)
+    feat_imp_A = feat_imp_A_raw.copy()
+    feat_imp_A.index = [FEAT_DISPLAY.get(f, f) for f in feat_imp_A_raw.index]
+    fig8A_A, ax8A_A = plt.subplots(figsize=(6, 6))
+    fig8A_A.set_layout_engine(None)
+    ax8A_A.barh(feat_imp_A.index, feat_imp_A.values, color="#e07b54")
+    ax8A_A.set_xlabel("Mean |SHAP value|", fontsize=13)
+    ax8A_A.tick_params(labelsize=12)
+    ax8A_A.text(0.02, 0.98, "(A)", transform=ax8A_A.transAxes,
+                va="top", ha="left", fontsize=13, fontweight="normal")
+    fig8A_A.subplots_adjust(left=0.38, right=0.97, top=0.97, bottom=0.10)
+    fig8A_A.savefig(f"{OUT}/_tmp_A_ModelA.png", dpi=300, bbox_inches="tight")
+    plt.close(fig8A_A)
+    plt.close("all")
+    matplotlib.rcdefaults()
+    display_names_A = [FEAT_DISPLAY.get(f, f) for f in MODEL_A]
+    shap_lib.summary_plot(shap_vals_A, X_shap_A,
+                          feature_names=display_names_A,
+                          show=False, plot_type="dot",
+                          max_display=len(MODEL_A))
+    fig8B_A = plt.gcf()
+    fig8B_A.set_layout_engine(None)
+    if fig8B_A.axes:
+        ax_bee_A = fig8B_A.axes[0]
+        ax_bee_A.set_title("")
+        ax_bee_A.set_xlabel("SHAP value", fontsize=13)
+        ax_bee_A.tick_params(labelsize=12)
+        ax_bee_A.text(0.02, 0.98, "(B)", transform=ax_bee_A.transAxes,
+                      va="top", fontsize=13, fontweight="normal", color="black")
+    fig8B_A.subplots_adjust(left=0.38, right=0.97, top=0.97, bottom=0.10)
+    fig8B_A.savefig(f"{OUT}/_tmp_B_ModelA.png", dpi=300, bbox_inches="tight")
+    plt.close(fig8B_A)
+    plt.close("all")
+    imgA_A = _PIL.open(f"{OUT}/_tmp_A_ModelA.png")
+    imgB_A = _PIL.open(f"{OUT}/_tmp_B_ModelA.png")
+    hA_A   = imgA_A.height
+    wB_A   = int(imgB_A.width * hA_A / imgB_A.height)
+    imgB_A = imgB_A.resize((wB_A, hA_A), _PIL.LANCZOS)
+    combo_A = _PIL.new("RGB", (imgA_A.width + wB_A, hA_A), (255, 255, 255))
+    combo_A.paste(imgA_A, (0, 0))
+    combo_A.paste(imgB_A, (imgA_A.width, 0))
+    combo_A.save(f"{OUT}/Fig8_ModelA_SHAP.png")
+    _os.remove(f"{OUT}/_tmp_A_ModelA.png")
+    _os.remove(f"{OUT}/_tmp_B_ModelA.png")
+    print("  -> Fig8_ModelA_SHAP.png")
 else:
     print("  SHAP not available - SHAP figures skipped.")
-
 # =============================================================================
 # Density-conditioned Markov analysis
 # =============================================================================
 print("\nDensity-regime analysis ...")
-
-# Data-driven tertile thresholds of rho_i(t), ensuring adequate observations
-# in each stratum for reliable Markov matrix estimation.
 q33 = ctx_ml["density_sum"].quantile(1 / 3)
 q67 = ctx_ml["density_sum"].quantile(2 / 3)
 print(f"  Tertile thresholds : q33 = {q33:.3f} m^-1,  q67 = {q67:.3f} m^-1")
-
 ctx_ml["density_bin"] = pd.cut(
     ctx_ml["density_sum"],
     bins   = [0, q33, q67, np.inf],
@@ -924,7 +800,16 @@ ctx_ml["state_label"] = ctx_ml["current_state"].map(STATE_NAMES)
 ctx_ml["next_state"]  = ctx_ml.groupby("bat_id")["state_label"].shift(-1)
 df_mc = ctx_ml.dropna(subset=["next_state", "density_bin"]).copy()
 
-# Table 3 - density regime sample counts
+# Report the split of transitions between the density-stratified analysis
+# and the trajectory endpoints excluded from it (used to explain the
+# 30 vs 32 discrepancy noted in Table 3 of the manuscript).
+n_all_ctx = int(ctx_ml["transition"].sum())
+n_strat   = int(df_mc["transition"].sum())
+print(f"  Transitions in ctx_ml (before stratification) : {n_all_ctx}")
+print(f"  Transitions assigned to a density stratum      : {n_strat}")
+print(f"  Excluded at trajectory endpoints (next state undefined) : "
+      f"{n_all_ctx - n_strat}")
+
 regime_rows = []
 for d in ["Low", "Medium", "High"]:
     sd = df_mc[df_mc["density_bin"] == d]
@@ -943,15 +828,13 @@ tbl3 = pd.DataFrame(regime_rows)
 tbl3.to_csv(f"{OUT}/Table3_regime_counts.csv", index=False)
 print("\n  Table 3 - density regime statistics:")
 print(tbl3.to_string(index=False))
-
 # =============================================================================
-# Figure 9: Density-conditioned Markov matrices
+# Figure 10: Density-conditioned Markov matrices
 # =============================================================================
-print("\nFigure 9 - Markov transition matrices ...")
-
-fig9, axes9 = plt.subplots(1, 3, figsize=(15, 4.5), constrained_layout=True)
+print("\nFigure 10 - Markov transition matrices ...")
+fig10, axes10 = plt.subplots(1, 3, figsize=(15, 4.5), constrained_layout=True)
 for ax, (regime, panel_lbl) in zip(
-        axes9, [("Low", "(A)"), ("Medium", "(B)"), ("High", "(C)")]):
+        axes10, [("Low", "(A)"), ("Medium", "(B)"), ("High", "(C)")]):
     sub = df_mc[df_mc["density_bin"] == regime]
     mat = pd.DataFrame(0.0, index=STATE_ORDER, columns=STATE_ORDER)
     for s1 in STATE_ORDER:
@@ -977,18 +860,14 @@ for ax, (regime, panel_lbl) in zip(
     ax.set_ylabel("Current state", fontsize=13)
     ax.text(0.02, 0.98, panel_lbl, transform=ax.transAxes,
             va="top", fontsize=13, fontweight="bold", color="white")
-plt.colorbar(im, ax=axes9, shrink=0.6, label="Transition probability")
-fig9.savefig(f"{OUT}/Fig9_Markov_heatmaps.png", dpi=300, bbox_inches="tight")
-plt.close(fig9)
-print("  -> Fig9_Markov_heatmaps.png")
-
+plt.colorbar(im, ax=axes10, shrink=0.6, label="Transition probability")
+fig10.savefig(f"{OUT}/Fig10_Markov_heatmaps.png", dpi=300, bbox_inches="tight")
+plt.close(fig10)
+print("  -> Fig10_Markov_heatmaps.png")
 # =============================================================================
 # Monte Carlo posterior predictive check
 # =============================================================================
 print("\nMonte Carlo posterior predictive check ...")
-
-# Refit LightGBM Model B on the full dataset to obtain frame-level switching
-# probabilities p_hat_i(t).
 X_mc = ctx_ml[MODEL_B].fillna(0)
 y_mc = ctx_ml["transition"]
 try:
@@ -999,18 +878,13 @@ lgbm_mc = LGBMClassifier(random_state=SEED,
                          class_weight="balanced", verbosity=-1)
 lgbm_mc.fit(X_r2, y_r2)
 ctx_ml["switch_prob"] = lgbm_mc.predict_proba(X_mc)[:, 1]
-
-# B = 1000 independent Bernoulli realisations per frame. Each simulation
-# yields a per-bat transition count, producing a distribution compared to the
-# observed count vector. This tests whether the model reproduces the empirical
-# distribution of switching frequency per bat, not the exact timing.
 observed = ctx_ml.groupby("bat_id")["transition"].sum().values
 sim_mat  = np.array([
     ctx_ml.groupby("bat_id").apply(
         lambda g: rng.binomial(1, g["switch_prob"].values).sum()
     ).values
     for _ in range(N_SIMS)
-])  # shape: (N_SIMS, n_bats)
+])
 sim_mean = sim_mat.mean(axis=0)
 ci_lo    = np.percentile(sim_mat, 2.5,  axis=0)
 ci_hi    = np.percentile(sim_mat, 97.5, axis=0)
@@ -1018,8 +892,6 @@ coverage = np.mean((observed >= ci_lo) & (observed <= ci_hi)) * 100
 ks_s, ks_p = ks_2samp(observed, sim_mean)
 print(f"  Coverage (95% PI) : {coverage:.1f}%")
 print(f"  KS test           : statistic = {ks_s:.3f},  p = {ks_p:.3f}")
-
-# Multi-horizon performance table (LightGBM)
 rows_h = []
 for h in HORIZONS:
     r = res_B[("LightGBM", h)]
@@ -1032,30 +904,27 @@ for h in HORIZONS:
         "F1":        round(r["F1"].mean(), 3),
     })
 pd.DataFrame(rows_h).to_csv(f"{OUT}/Table_horizons.csv", index=False)
-
 # =============================================================================
-# Figure 10: Multi-horizon prediction ROC curves
+# Figure 11: Multi-horizon prediction ROC curves
 # =============================================================================
-print("Figure 10 - multi-horizon prediction ROC ...")
-
-fig10, ax10 = plt.subplots(1, 1, figsize=(7, 6), constrained_layout=True)
+print("Figure 11 - multi-horizon prediction ROC ...")
+fig11, ax11 = plt.subplots(1, 1, figsize=(7, 6), constrained_layout=True)
 colors_h = ["#1f77b4", "#ff7f0e", "#2ca02c"]
 for h, col in zip(HORIZONS, colors_h):
     r = res_B[("LightGBM", h)]
     fpr, tpr, _ = roc_curve(r["y_true"], r["y_prob"])
     ms = round(h / 60 * 1000)
-    ax10.plot(fpr, tpr, color=col, lw=2.0,
+    ax11.plot(fpr, tpr, color=col, lw=2.0,
               label=f"h = {h} frames ({int(ms)} ms),  "
                     f"AUC = {r['ROC AUC'].mean():.3f}")
-ax10.plot([0, 1], [0, 1], color="gray", lw=0.8, ls=":")
-ax10.set_xlabel("False positive rate", fontsize=13)
-ax10.set_ylabel("True positive rate",  fontsize=13)
-ax10.tick_params(labelsize=12)
-ax10.legend(fontsize=11, frameon=False, loc="lower right")
-fig10.savefig(f"{OUT}/Fig10_multihorizon_ROC.png", dpi=300, bbox_inches="tight")
-plt.close(fig10)
-print("  -> Fig10_multihorizon_ROC.png")
-
+ax11.plot([0, 1], [0, 1], color="gray", lw=0.8, ls=":")
+ax11.set_xlabel("False positive rate", fontsize=13)
+ax11.set_ylabel("True positive rate",  fontsize=13)
+ax11.tick_params(labelsize=12)
+ax11.legend(fontsize=11, frameon=False, loc="lower right")
+fig11.savefig(f"{OUT}/Fig11_prediction_PPC.png", dpi=300, bbox_inches="tight")
+plt.close(fig11)
+print("  -> Fig11_prediction_PPC.png")
 # =============================================================================
 # Summary of outputs
 # =============================================================================
