@@ -64,6 +64,7 @@ from imblearn.over_sampling import SMOTE
 from scipy.stats import ks_2samp
 from statsmodels.stats.multitest import multipletests
 from statsmodels.nonparametric.smoothers_lowess import lowess
+from statsmodels.stats.proportion import proportion_confint
 from itertools import combinations
 import hmmlearn.hmm as hmm_lib
 from xgboost import XGBClassifier
@@ -816,13 +817,20 @@ for d in ["Low", "Medium", "High"]:
     thresh = (f"rho <= {q33:.2f}" if d == "Low"
               else (f"{q33:.2f} < rho <= {q67:.2f}" if d == "Medium"
                     else f"rho > {q67:.2f}"))
+    n_trans = int(sd["transition"].sum())
+    n_frames = len(sd)
+    # Wilson binomial 95% CI on the per-frame switching rate
+    ci_lo, ci_hi = proportion_confint(n_trans, n_frames, alpha=0.05, method="wilson")
     regime_rows.append({
         "Regime":                    d,
         "Threshold (m^-1)":          thresh,
         "n bats":                    sd["bat_id"].nunique(),
-        "n frames":                  len(sd),
-        "n transitions":             int(sd["transition"].sum()),
+        "n frames":                  n_frames,
+        "n transitions":             n_trans,
         "Transition rate (per frm)": round(sd["transition"].mean(), 4),
+        "95% CI lower":              round(ci_lo, 4),
+        "95% CI upper":              round(ci_hi, 4),
+        "95% CI":                    f"[{ci_lo*100:.1f}–{ci_hi*100:.1f}%]",
     })
 tbl3 = pd.DataFrame(regime_rows)
 tbl3.to_csv(f"{OUT}/Table3_regime_counts.csv", index=False)
