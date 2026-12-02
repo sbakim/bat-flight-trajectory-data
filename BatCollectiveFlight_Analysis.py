@@ -376,6 +376,75 @@ per_bat = (ctx.groupby("bat_id")
                    n_trans =("transition", "sum"))
               .reset_index())
 per_bat["rate_pct"] = per_bat["n_trans"] / per_bat["n_frames"] * 100
+
+# =============================================================================
+# Corridor position and local density  (manuscript Section 3.5)
+# =============================================================================
+# Append after the per_bat block. Uses the HMM switching rate computed above
+# (per_bat.rate_pct), not a kinematic proxy.
+print("Corridor position analysis ...")
+
+from scipy import stats
+
+# Per-bat mean position and mean density over the same socially eligible frames
+# that per_bat was computed from.
+_agg = (ctx.groupby("bat_id")
+           .agg(mean_x=("x", "mean"),
+                mean_y=("y", "mean"),
+                mean_rho=("density_sum", "mean"))
+           .reset_index())
+pos_df = per_bat.merge(_agg, on="bat_id")
+pos_df["rate"] = pos_df["rate_pct"] / 100.0
+
+# Corridor midline. The calibration origin is not the channel centre, so the
+# midline is taken as the centre of the lateral distribution of all eligible
+# positions. Edge vs centre is distance from that midline, NOT a median split
+# on the signed coordinate (which separates the two banks instead).
+MIDLINE = ctx["x"].median()
+pos_df["offset"] = (pos_df["mean_x"] - MIDLINE).abs()
+print(f"  Corridor midline (median x) : {MIDLINE:.2f} m")
+print(f"  Per-bat mean x range        : "
+      f"{pos_df.mean_x.min():.2f} to {pos_df.mean_x.max():.2f} m")
+print(f"  Bats                        : {len(pos_df)}")
+
+def _sp(a, b, label):
+    r, p = stats.spearmanr(pos_df[a], pos_df[b])
+    print(f"  {label:<40s} rs = {r:+.3f}   p = {p:.3f}")
+    return r, p
+
+print("\n  Position vs switching rate:")
+r_lat,  p_lat  = _sp("mean_x",  "rate", "lateral position (signed)")
+r_edge, p_edge = _sp("offset",  "rate", "distance from midline (edge/centre)")
+r_down, p_down = _sp("mean_y",  "rate", "downstream position")
+
+print("\n  Density vs position:")
+r_dl, p_dl = _sp("mean_x", "mean_rho", "density vs lateral position")
+r_dd, p_dd = _sp("mean_y", "mean_rho", "density vs downstream position")
+
+def _mw(mask, label, hi, lo):
+    a, b = pos_df.rate[mask], pos_df.rate[~mask]
+    u, p = stats.mannwhitneyu(a, b, alternative="two-sided")
+    print(f"  {label:<28s} {hi} n={mask.sum():2d} ({100*a.mean():.1f}%)  vs  "
+          f"{lo} n={(~mask).sum():2d} ({100*b.mean():.1f}%)   p = {p:.3f}")
+    return p
+
+print("\n  Median splits:")
+p_ec = _mw(pos_df.offset >= pos_df.offset.median(), "edge vs centre",
+           "edge", "centre")
+p_nf = _mw(pos_df.mean_y >= pos_df.mean_y.median(), "far vs near culvert",
+           "far ", "near")
+
+# Partial correlation of lateral position with switching, controlling density,
+# via Spearman on ranks residualised against mean density.
+_rk = pos_df[["mean_x", "rate", "mean_rho"]].rank()
+_res_x = _rk.mean_x - np.polyval(np.polyfit(_rk.mean_rho, _rk.mean_x, 1), _rk.mean_rho)
+_res_r = _rk.rate   - np.polyval(np.polyfit(_rk.mean_rho, _rk.rate,   1), _rk.mean_rho)
+r_par, p_par = stats.pearsonr(_res_x, _res_r)
+print(f"\n  lateral vs rate, density controlled      rs = {r_par:+.3f}   p = {p_par:.3f}")
+
+pos_df.to_csv(f"{OUT}/table_corridor_position.csv", index=False)
+print("\n  Saved: table_corridor_position.csv")
+
 # =============================================================================
 # Figure 5: Individual variation in transition rates
 # =============================================================================
@@ -588,7 +657,7 @@ print("  -> performance tables saved")
 # Figure 7: ROC curves
 # =============================================================================
 print("Figure 7 - ROC curves ...")
-cmap7 = plt.cm.get_cmap("tab10", len(CLASSIFIERS))
+cmap7 = plt.get_cmap("tab10", len(CLASSIFIERS))
 fig7, (ax7A, ax7B) = plt.subplots(1, 2, figsize=(13, 5.5),
                                   constrained_layout=True)
 for i, nm in enumerate(CLASSIFIERS):
